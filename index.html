@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
-<title>대경지역 허용인시 현황 — 10월</title>
+<title>대경지역 허용인시 현황 — 11월</title>
 <style>
   :root{
     --navy:#002060; --navy-bg:#D9E1F2; --slate:#595959;
@@ -160,7 +160,7 @@
 
 <footer>
   ABC-Mart 대경지역 · 본사 제공 목표·인시생산 값과 매장 입력 인원수, 업로드한 매출 데이터를 기준으로 계산합니다.
-  평일/휴일 구분에는 2026년 대한민국 법정 공휴일(대체공휴일 포함)이 자동 반영됩니다.
+  평일/휴일 구분에는 2026~2027년 대한민국 법정 공휴일(대체공휴일 포함)이 자동 반영됩니다.
   업로드한 매출 데이터는 이 브라우저 안에서만 계산되고 외부로 전송되지 않습니다.
 </footer>
 
@@ -174,21 +174,37 @@ const EMP_TYPES = ['정규직', '2D/8H', '3D/8H', '5D/4H', '5D/6H', '5D/8H'];
 // 저장 키에 기준월·생성시각을 포함 → 새 파일로 다시 만든 페이지는 이전에 입력해 둔 인원수 대신 새 파일의 현재 인원으로 시작합니다.
 const LS_KEY = 'abcmart_allowedhours_v3_' + (DATA.month || '') + '_' + (DATA.generatedAt || '');
 
-// 2026년 대한민국 법정 공휴일(대체공휴일 포함) — 매장 매출은 평일보다 주말·공휴일에 패턴이
-// 달라지므로 예상마감 추정 시 "휴일"로 분류합니다. 근로자의 날(5/1)은 관공서 공휴일이
-// 아니므로 제외했습니다. 연도가 바뀌면 이 배열만 갱신하면 됩니다.
-const KR_HOLIDAYS_2026 = [
+// 대한민국 법정 공휴일(대체공휴일·선거일 포함) — 매장 매출은 평일보다 주말·공휴일에 패턴이
+// 달라지므로 예상마감 추정 시 "휴일"로 분류합니다. 노동절(5/1)·제헌절(7/17)은 2026년부터 공휴일.
+// 출처: 우주항공청 2027년 월력요항(2026-06 발표). 임시공휴일·선거일이 새로 지정되면 여기에 추가.
+// 2028년이 되기 전 2028년 목록을 추가해야 합니다.
+const KR_HOLIDAYS = [
+  // 2026
   '2026-01-01',
   '2026-02-16', '2026-02-17', '2026-02-18',
   '2026-03-01', '2026-03-02',
-  '2026-05-05',
+  '2026-05-01', '2026-05-05',
   '2026-05-24', '2026-05-25',
-  '2026-06-06',
+  '2026-06-03', '2026-06-06',
+  '2026-07-17',
   '2026-08-15', '2026-08-17',
   '2026-09-24', '2026-09-25', '2026-09-26',
   '2026-10-03', '2026-10-05',
   '2026-10-09',
   '2026-12-25',
+  // 2027
+  '2027-01-01',
+  '2027-02-06', '2027-02-07', '2027-02-08', '2027-02-09',
+  '2027-03-01',
+  '2027-05-01', '2027-05-03', '2027-05-05',
+  '2027-05-13',
+  '2027-06-06',
+  '2027-07-17', '2027-07-19',
+  '2027-08-15', '2027-08-16',
+  '2027-09-14', '2027-09-15', '2027-09-16',
+  '2027-10-03', '2027-10-04',
+  '2027-10-09', '2027-10-11',
+  '2027-12-25', '2027-12-27',
 ];
 
 /* ============ 상태 ============ */
@@ -237,7 +253,7 @@ function isHoliday(dateObj) {
   const dow = dateObj.getDay();
   if (dow === 0 || dow === 6) return true;
   const y = dateObj.getFullYear(), m = String(dateObj.getMonth() + 1).padStart(2, '0'), d = String(dateObj.getDate()).padStart(2, '0');
-  return KR_HOLIDAYS_2026.includes(`${y}-${m}-${d}`);
+  return KR_HOLIDAYS.includes(`${y}-${m}-${d}`);
 }
 function countWeekdayHoliday(year, monthIndex0) {
   const total = daysInMonth(year, monthIndex0);
@@ -836,7 +852,6 @@ function renderStorePanel() {
         <div class="upload-status ${state.consol ? 'ok' : 'idle'}">${state.consol ? '✓ ' + state.consol.info : (isMall ? '상단 [매출 파일 올리기]에 재고통합 매출 파일을 함께 올려주세요 (양식은 자동 인식)' : '가두점은 일자별 매출에 재고통합이 이미 포함되어 있습니다')}</div>
         ${isMall ? `<div class="manual-row"><label>파일이 없으면 직접 입력 (조회기간 누계, 원)</label><input type="number" min="0" id="consol-manual-input" placeholder="예: 5792700" value="${state.consolManual[name] !== undefined ? state.consolManual[name] : ''}" /></div>` : ''}
       </div>
-    </div>
     </div>
     ${warnHtml}
     <div class="kpi-grid">
