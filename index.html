@@ -695,7 +695,7 @@ function loadSales() {
 
 /* ============ 공용 보관함(구글 시트) — 모든 기기에서 같은 매출 자료 보기 ============ */
 // 구글 Apps Script 웹 앱 주소. 비어 있으면 공유 기능 없이 이 기기에만 저장합니다.
-const SHARED_URL = '';
+const SHARED_URL = 'https://script.google.com/macros/s/AKfycbwWbnZ_Q8X13DAYz-GguUJ6rXd-ZvydvGSITodQNsZfFj20x6HW91Odge-39QPoC3eS-A/exec';
 const share = { status: 'off', msg: '', remoteAt: null, busy: false };
 function lsGet(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
 function lsSet(k, v) { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch (e) { /* ignore */ } }
