@@ -444,22 +444,44 @@ function toNumber(v) {
   const n = Number(String(v ?? '').replace(/[,\s원]/g, ''));
   return isNaN(n) ? 0 : n;
 }
-// 재고통합 "금액" 열의 이름인지 판단 (수량/총매출/전체매출/포함 등이 들어간 열은 제외)
+// 재고통합 "금액" 열의 이름인지 판단 (수량·정상가·감가·할인율·총매출(재고통합 포함)·전년 등은 제외)
+const CONSOL_EXCLUDE = /(수량|포함|총|전체|합계|비율|구성|정상|소비자|감가|할인|전년|전월|목표|신장|대비|이익)/;
 function isConsolAmountLabel(n) {
-  return n.includes('재고통합') && (n.includes('매출') || n.includes('금액')) && !/(수량|포함|총|전체|합계|비율|구성)/.test(n);
+  return n.includes('재고통합') && (n.includes('매출') || n.includes('금액') || n.includes('실적')) && !CONSOL_EXCLUDE.test(n);
 }
-// 재고통합 매출이 들어있는 파일을 양식과 상관없이 읽는다.
-// ① "재고통합매출" 이름의 열을 찾고 ② 매장명이 적힌 열을 찾은 뒤 ③ 등록된 매장명과 일치하는 행만 읽는다.
-function parseConsolRows(rows) {
-  // ① 금액 열 찾기: 왼쪽에서 가장 먼저 나오는 열(=금년 기준)을 사용
-  let amtRow = -1, amtCol = -1, amtLabel = '';
-  for (let r = 0; r < Math.min(rows.length, 40) && amtRow === -1; r++) {
+function cellText(v) { return v === null || v === undefined ? '' : String(v).trim(); }
+// 재고통합 매출 금액 열을 양식과 상관없이 찾는다.
+//  ① 한 칸에 "재고통합매출"처럼 적힌 머리글 (기간별 매출분석 등)
+//  ② 두 줄 머리글: 위 줄 "재고통합"(여러 칸 병합) + 아래 줄 "매출"/"금액" (판매속보(재고통합) 등)
+// 여러 개가 있으면 왼쪽에서 가장 먼저 나오는 열(=금년 기준)을 사용한다.
+function findConsolAmountCol(rows) {
+  const lim = Math.min(rows.length, 40);
+  for (let r = 0; r < lim; r++) {
     const row = rows[r] || [];
     for (let c = 0; c < row.length; c++) {
-      if (isConsolAmountLabel(normLabel(row[c]))) { amtRow = r; amtCol = c; amtLabel = String(row[c]).replace(/\s+/g, ' ').trim(); break; }
+      if (isConsolAmountLabel(normLabel(row[c]))) return { row: r, col: c, label: cellText(row[c]).replace(/\s+/g, ' ') };
+    }
+    const filled = row.filter(v => cellText(v) !== '').length;
+    if (filled < 3) continue; // 제목·날짜 같은 한 칸짜리 줄은 머리글로 보지 않음
+    const next = rows[r + 1] || [];
+    const width = Math.max(row.length, next.length);
+    let group = '';
+    for (let c = 0; c < width; c++) {
+      if (cellText(row[c]) !== '') group = cellText(row[c]); // 병합된 묶음 제목은 오른쪽 빈 칸까지 이어짐
+      const sub = cellText(next[c]);
+      if (!sub) continue;
+      const label = group + ' ' + sub;
+      if (isConsolAmountLabel(normLabel(label))) return { row: r + 1, col: c, label: label.replace(/\s+/g, ' ') };
     }
   }
-  if (amtRow === -1) throw new Error('파일에서 "재고통합매출" 열을 찾지 못했습니다. 재고통합 매출 금액이 들어있는 파일이 맞는지 확인해 주세요.');
+  return null;
+}
+// 재고통합 매출이 들어있는 파일을 양식과 상관없이 읽는다.
+// ① 재고통합 매출 금액 열을 찾고 ② 매장명이 적힌 열을 찾은 뒤 ③ 등록된 매장명과 일치하는 행만 읽는다.
+function parseConsolRows(rows) {
+  const found = findConsolAmountCol(rows);
+  if (!found) throw new Error('파일에서 재고통합 매출 열을 찾지 못했습니다. ("재고통합매출" 열, 또는 "재고통합" 아래 "매출" 열이 필요합니다)');
+  const amtRow = found.row, amtCol = found.col, amtLabel = found.label;
 
   // ② 매장명 열 찾기
   const storeNames = {};
@@ -551,10 +573,7 @@ function dailyRangeWarnings(names) {
 function classifyRows(rows) {
   const hr = findHeaderRow(rows);
   if (hr !== -1 && (rows[hr] || []).some(v => String(v ?? '').trim() === '일자')) return 'daily';
-  for (let r = 0; r < Math.min(rows.length, 40); r++) {
-    if ((rows[r] || []).some(v => isConsolAmountLabel(normLabel(v)))) return 'consol';
-  }
-  return null;
+  return findConsolAmountCol(rows) ? 'consol' : null;
 }
 function applyDailyRows(file, rows) {
   const { byStore, matchedCount } = parseRegionDailyRows(rows);
@@ -590,7 +609,7 @@ async function handleSalesFiles(fileList) {
       const kind = classifyRows(rows);
       if (kind === 'daily') applyDailyRows(file, rows);
       else if (kind === 'consol') applyConsolRows(file, rows);
-      else throw new Error('일자별 매출현황인지 재고통합 매출인지 구분하지 못했습니다. (일자별 매출현황은 "NO·일자" 머리글, 재고통합 매출은 "재고통합매출" 열이 필요합니다)');
+      else throw new Error('일자별 매출현황인지 재고통합 매출인지 구분하지 못했습니다. (일자별 매출현황은 "NO·일자" 머리글, 재고통합 매출은 "재고통합매출" 또는 "재고통합 › 매출" 열이 필요합니다)');
     } catch (err) {
       errors.push(`${file.name}: ${err.message}`);
     }
