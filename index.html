@@ -36,6 +36,11 @@
   .guide-box summary{cursor:pointer;color:var(--navy);font-weight:600;margin:4px 0;}
   .guide-list{margin:4px 0;line-height:1.6;} .guide-list.muted{color:var(--muted);font-size:12px;}
   .manual-row{margin-top:8px;display:flex;flex-direction:column;gap:4px;} .manual-row label{font-size:11px;font-weight:600;color:var(--muted);} .manual-row input{padding:6px 8px;border:1px solid var(--border);border-radius:5px;background:var(--input-bg);font-size:12.5px;}
+  .share-box{background:#EAF3EC;border:1px solid #BFDCC6;border-radius:10px;padding:10px 14px;margin-bottom:12px;font-size:12.5px;color:#1E4D2B;}
+  .share-box .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px;}
+  .share-box input{padding:6px 8px;border:1px solid var(--border);border-radius:5px;font-size:12.5px;width:140px;}
+  .share-box button{padding:6px 10px;border:1px solid #8CBF99;border-radius:6px;background:#fff;color:#1E4D2B;font-size:12px;font-weight:700;cursor:pointer;}
+  .share-box .err{color:var(--neg);font-weight:600;}
   .warn-box{background:#FFF3E0;border:1px solid #F2D2A8;color:var(--warn);border-radius:10px;padding:10px 14px;margin-bottom:12px;font-size:12.5px;font-weight:600;}
 
   .summary-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:16px;}
@@ -125,6 +130,7 @@
     <span id="saved-info"></span>
     <button type="button" class="goto-upload" id="clear-saved" style="display:none;align-self:flex-start;margin-top:2px;">🗑 저장된 매출 데이터 삭제</button>
   </div>
+  <div class="share-box" id="share-box" style="display:none;"></div>
   <div id="consol-warning" class="warn-box" style="display:none;"></div>
 
   <div class="summary-grid" id="summary-grid"></div>
@@ -641,19 +647,41 @@ function kstNowLabel() {
   } catch (e) { return new Date().toISOString().slice(0, 16).replace('T', ' '); }
 }
 function hasSalesData() { return Object.keys(state.daily).length > 0 || !!state.consol || Object.keys(state.consolManual).length > 0; }
+function buildSalesPayload() {
+  const daily = {};
+  Object.entries(state.daily).forEach(([name, d]) => {
+    daily[name] = { sourceLabel: d.sourceLabel, byDate: d.byDate.map(r => [ymdStr(r.date), r.value]) };
+  });
+  return {
+    key: SALES_KEY, savedAt: state.uploadedAt || null, daily,
+    regionUploaded: state.regionUploaded, regionUploadInfo: state.regionUploadInfo,
+    consol: state.consol, consolManual: state.consolManual, selectedStore: state.selectedStore,
+  };
+}
 function persistSales() {
   try {
     if (!hasSalesData()) { localStorage.removeItem(SALES_KEY); return; }
-    const daily = {};
-    Object.entries(state.daily).forEach(([name, d]) => {
-      daily[name] = { sourceLabel: d.sourceLabel, byDate: d.byDate.map(r => [ymdStr(r.date), r.value]) };
-    });
-    localStorage.setItem(SALES_KEY, JSON.stringify({
-      savedAt: state.uploadedAt || null, daily,
-      regionUploaded: state.regionUploaded, regionUploadInfo: state.regionUploadInfo,
-      consol: state.consol, consolManual: state.consolManual, selectedStore: state.selectedStore,
-    }));
+    localStorage.setItem(SALES_KEY, JSON.stringify(buildSalesPayload()));
   } catch (e) { /* 저장 공간이 없거나 차단된 경우: 저장만 건너뜀 */ }
+}
+// shared=true: 공용 보관함에서 받은 자료 → 매출 자료만 바꾸고, 이 기기의 직접 입력값·선택 매장은 유지
+function applySalesPayload(p, shared) {
+  state.daily = {};
+  Object.entries(p.daily || {}).forEach(([name, d]) => {
+    if (!DATA.stores.some(s => s.name === name)) return;
+    state.daily[name] = {
+      sourceLabel: d.sourceLabel,
+      byDate: (d.byDate || []).map(([ymd, v]) => { const [y, m, dd] = ymd.split('-').map(Number); return { date: new Date(y, m - 1, dd), value: v }; }),
+    };
+  });
+  state.regionUploaded = !!p.regionUploaded;
+  state.regionUploadInfo = p.regionUploadInfo || '';
+  state.consol = p.consol || null;
+  state.uploadedAt = p.savedAt || null;
+  if (!shared) {
+    state.consolManual = p.consolManual || {};
+    if (p.selectedStore && DATA.stores.some(s => s.name === p.selectedStore)) state.selectedStore = p.selectedStore;
+  }
 }
 function loadSales() {
   try {
@@ -661,22 +689,72 @@ function loadSales() {
     Object.keys(localStorage).forEach(k => { if (k.startsWith(SALES_KEY_PREFIX) && k !== SALES_KEY) localStorage.removeItem(k); });
     const raw = localStorage.getItem(SALES_KEY);
     if (!raw) return;
-    const p = JSON.parse(raw);
-    Object.entries(p.daily || {}).forEach(([name, d]) => {
-      if (!DATA.stores.some(s => s.name === name)) return;
-      state.daily[name] = {
-        sourceLabel: d.sourceLabel,
-        byDate: (d.byDate || []).map(([ymd, v]) => { const [y, m, dd] = ymd.split('-').map(Number); return { date: new Date(y, m - 1, dd), value: v }; }),
-      };
-    });
-    state.regionUploaded = !!p.regionUploaded;
-    state.regionUploadInfo = p.regionUploadInfo || '';
-    state.consol = p.consol || null;
-    state.consolManual = p.consolManual || {};
-    state.uploadedAt = p.savedAt || null;
-    if (p.selectedStore && DATA.stores.some(s => s.name === p.selectedStore)) state.selectedStore = p.selectedStore;
+    applySalesPayload(JSON.parse(raw), false);
   } catch (e) { /* 저장분이 손상된 경우 무시 */ }
 }
+
+/* ============ 공용 보관함(구글 시트) — 모든 기기에서 같은 매출 자료 보기 ============ */
+// 구글 Apps Script 웹 앱 주소. 비어 있으면 공유 기능 없이 이 기기에만 저장합니다.
+const SHARED_URL = '';
+const share = { status: 'off', msg: '', remoteAt: null, busy: false };
+function lsGet(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
+function lsSet(k, v) { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch (e) { /* ignore */ } }
+const VIEW_CODE_KEY = 'abcmart_share_view_code', ADMIN_CODE_KEY = 'abcmart_share_admin_code';
+async function pullShared() {
+  if (!SHARED_URL) return;
+  const code = lsGet(VIEW_CODE_KEY) || lsGet(ADMIN_CODE_KEY);
+  if (!code) { share.status = 'need-code'; return; }
+  share.status = 'loading';
+  try {
+    const res = await fetch(SHARED_URL + '?code=' + encodeURIComponent(code), { cache: 'no-store' });
+    const j = await res.json();
+    if (!j.ok) { share.status = 'need-code'; share.msg = '보기 암호가 맞지 않습니다.'; lsSet(VIEW_CODE_KEY, ''); return; }
+    share.status = 'ok'; share.msg = '';
+    const p = j.data;
+    if (!p || p.key !== SALES_KEY) { share.remoteAt = null; return; } // 아직 이번 달 공유 자료 없음
+    share.remoteAt = p.savedAt || null;
+    // 이 기기에서 더 나중에 올린 자료가 있으면 그것을 유지
+    if (!state.uploadedAt || (p.savedAt && p.savedAt >= state.uploadedAt)) { applySalesPayload(p, true); persistSales(); }
+  } catch (e) { share.status = 'error'; share.msg = '공용 보관함에 연결하지 못했습니다. 인터넷 연결을 확인해 주세요.'; }
+}
+async function pushShared(adminCode) {
+  share.busy = true; renderShareBox();
+  try {
+    const res = await fetch(SHARED_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ code: adminCode, data: buildSalesPayload() }) });
+    const j = await res.json();
+    if (!j.ok) { share.msg = '관리자 암호가 맞지 않습니다.'; lsSet(ADMIN_CODE_KEY, ''); }
+    else { lsSet(ADMIN_CODE_KEY, adminCode); share.remoteAt = state.uploadedAt; share.status = 'ok'; share.msg = '✓ 전 매장에 공유했습니다. 다른 기기에서 새로고침하면 같은 자료가 보입니다.'; }
+  } catch (e) { share.msg = '저장하지 못했습니다. 잠시 후 다시 시도해 주세요.'; }
+  share.busy = false; renderShareBox();
+}
+function renderShareBox() {
+  const box = document.getElementById('share-box');
+  if (!SHARED_URL) { box.style.display = 'none'; return; }
+  box.style.display = '';
+  const errHtml = share.msg ? `<div class="${share.msg.startsWith('✓') ? '' : 'err'}" style="margin-top:4px;">${share.msg}</div>` : '';
+  if (share.status === 'need-code') {
+    box.innerHTML = `<b>📡 공유 매출 자료 보기</b> — 지역장이 올린 전 매장 매출을 이 기기에서도 보려면 보기 암호를 한 번 입력하세요.
+      <div class="row"><input type="password" id="view-code" placeholder="보기 암호" /><button type="button" id="view-code-btn">확인</button></div>${errHtml}`;
+    document.getElementById('view-code-btn').onclick = async () => {
+      const v = document.getElementById('view-code').value.trim(); if (!v) return;
+      lsSet(VIEW_CODE_KEY, v); share.msg = ''; await pullShared(); renderAll();
+    };
+    return;
+  }
+  const loading = share.status === 'loading';
+  const remote = share.remoteAt ? `공유 자료: <b>${share.remoteAt}</b> 업로드분` : '이번 달 공유된 자료가 아직 없습니다';
+  const localNewer = state.regionUploaded && state.uploadedAt && (!share.remoteAt || state.uploadedAt > share.remoteAt);
+  box.innerHTML = `<b>📡 공용 보관함</b> · ${loading ? '불러오는 중…' : remote}
+    <button type="button" id="share-refresh" style="margin-left:6px;">↻ 새로 불러오기</button>
+    ${localNewer ? `<div class="row">이 기기에서 올린 전 매장 자료(${state.uploadedAt})를 모든 매장에 공유할까요?
+      <input type="password" id="admin-code" placeholder="관리자 암호" value="${lsGet(ADMIN_CODE_KEY)}" />
+      <button type="button" id="share-push" ${share.busy ? 'disabled' : ''}>${share.busy ? '저장 중…' : '📤 전 매장에 공유'}</button></div>` : ''}
+    ${errHtml}`;
+  document.getElementById('share-refresh').onclick = async () => { share.msg = ''; await pullShared(); renderAll(); };
+  const pb = document.getElementById('share-push');
+  if (pb) pb.onclick = () => { const c = document.getElementById('admin-code').value.trim(); if (c) pushShared(c); };
+}
+
 function clearSales() {
   try { localStorage.removeItem(SALES_KEY); } catch (e) { /* ignore */ }
   state.daily = {}; state.regionUploaded = false; state.regionUploadInfo = '';
@@ -900,6 +978,7 @@ function renderStorePanel() {
 
 /* ============ 전체 렌더 / 초기화 ============ */
 function renderAll() {
+  renderShareBox();
   renderSummary();
   renderRegionUpload();
   renderTable();
@@ -935,6 +1014,7 @@ function init() {
   });
 
   renderAll();
+  if (SHARED_URL) { share.status = 'loading'; renderShareBox(); pullShared().then(renderAll); }
 }
 
 document.addEventListener('DOMContentLoaded', init);
