@@ -700,6 +700,17 @@ const share = { status: 'off', msg: '', remoteAt: null, busy: false };
 function lsGet(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
 function lsSet(k, v) { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch (e) { /* ignore */ } }
 const VIEW_CODE_KEY = 'abcmart_share_view_code', ADMIN_CODE_KEY = 'abcmart_share_admin_code';
+// 점장 전용 링크(…/hrtime/?k=열쇠)로 열면 열쇠를 이 기기에 기억하고, 주소창에서는 지운다
+function captureLinkKey() {
+  try {
+    const u = new URL(location.href);
+    const k = u.searchParams.get('k');
+    if (!k) return;
+    lsSet(VIEW_CODE_KEY, k.trim());
+    u.searchParams.delete('k');
+    history.replaceState(null, '', u.pathname + (u.search || '') + u.hash);
+  } catch (e) { /* ignore */ }
+}
 async function pullShared() {
   if (!SHARED_URL) return;
   const code = lsGet(VIEW_CODE_KEY) || lsGet(ADMIN_CODE_KEY);
@@ -708,7 +719,7 @@ async function pullShared() {
   try {
     const res = await fetch(SHARED_URL + '?code=' + encodeURIComponent(code), { cache: 'no-store' });
     const j = await res.json();
-    if (!j.ok) { share.status = 'need-code'; share.msg = '보기 암호가 맞지 않습니다.'; lsSet(VIEW_CODE_KEY, ''); return; }
+    if (!j.ok) { share.status = 'need-code'; share.msg = '링크가 올바르지 않습니다. 지역장에게 점장 전용 링크를 다시 받아주세요.'; lsSet(VIEW_CODE_KEY, ''); return; }
     share.status = 'ok'; share.msg = '';
     const p = j.data;
     if (!p || p.key !== SALES_KEY) { share.remoteAt = null; return; } // 아직 이번 달 공유 자료 없음
@@ -732,25 +743,20 @@ function renderShareBox() {
   if (!SHARED_URL) { box.style.display = 'none'; return; }
   box.style.display = '';
   const errHtml = share.msg ? `<div class="${share.msg.startsWith('✓') ? '' : 'err'}" style="margin-top:4px;">${share.msg}</div>` : '';
-  if (share.status === 'need-code') {
-    box.innerHTML = `<b>📡 공유 매출 자료 보기</b> — 지역장이 올린 전 매장 매출을 이 기기에서도 보려면 보기 암호를 한 번 입력하세요.
-      <div class="row"><input type="password" id="view-code" placeholder="보기 암호" /><button type="button" id="view-code-btn">확인</button></div>${errHtml}`;
-    document.getElementById('view-code-btn').onclick = async () => {
-      const v = document.getElementById('view-code').value.trim(); if (!v) return;
-      lsSet(VIEW_CODE_KEY, v); share.msg = ''; await pullShared(); renderAll();
-    };
-    return;
-  }
-  const loading = share.status === 'loading';
-  const remote = share.remoteAt ? `공유 자료: <b>${share.remoteAt}</b> 업로드분` : '이번 달 공유된 자료가 아직 없습니다';
+  // 이 기기에서 전 매장 파일을 올렸고 공유본보다 새로우면 → 지역장용 공유 버튼 표시
   const localNewer = state.regionUploaded && state.uploadedAt && (!share.remoteAt || state.uploadedAt > share.remoteAt);
-  box.innerHTML = `<b>📡 공용 보관함</b> · ${loading ? '불러오는 중…' : remote}
-    <button type="button" id="share-refresh" style="margin-left:6px;">↻ 새로 불러오기</button>
-    ${localNewer ? `<div class="row">이 기기에서 올린 전 매장 자료(${state.uploadedAt})를 모든 매장에 공유할까요?
+  const pushHtml = localNewer ? `<div class="row">이 기기에서 올린 전 매장 자료(${state.uploadedAt})를 모든 매장에 공유할까요? (지역장 전용)
       <input type="password" id="admin-code" placeholder="관리자 암호" value="${lsGet(ADMIN_CODE_KEY)}" />
-      <button type="button" id="share-push" ${share.busy ? 'disabled' : ''}>${share.busy ? '저장 중…' : '📤 전 매장에 공유'}</button></div>` : ''}
-    ${errHtml}`;
-  document.getElementById('share-refresh').onclick = async () => { share.msg = ''; await pullShared(); renderAll(); };
+      <button type="button" id="share-push" ${share.busy ? 'disabled' : ''}>${share.busy ? '저장 중…' : '📤 전 매장에 공유'}</button></div>` : '';
+  if (share.status === 'need-code') {
+    box.innerHTML = `<b>📡 공유 매출 자료</b> — 지역장이 올린 전 매장 매출을 보려면 <b>지역장이 보낸 점장 전용 링크</b>로 한 번 열어주세요. (그 뒤로는 이 기기에서 자동으로 보입니다)${pushHtml}${errHtml}`;
+  } else {
+    const loading = share.status === 'loading';
+    const remote = share.remoteAt ? `공유 자료: <b>${share.remoteAt}</b> 업로드분` : '이번 달 공유된 자료가 아직 없습니다';
+    box.innerHTML = `<b>📡 공용 보관함</b> · ${loading ? '불러오는 중…' : remote}
+      <button type="button" id="share-refresh" style="margin-left:6px;">↻ 새로 불러오기</button>${pushHtml}${errHtml}`;
+    document.getElementById('share-refresh').onclick = async () => { share.msg = ''; await pullShared(); renderAll(); };
+  }
   const pb = document.getElementById('share-push');
   if (pb) pb.onclick = () => { const c = document.getElementById('admin-code').value.trim(); if (c) pushShared(c); };
 }
@@ -1014,6 +1020,7 @@ function init() {
   });
 
   renderAll();
+  captureLinkKey();
   if (SHARED_URL) { share.status = 'loading'; renderShareBox(); pullShared().then(renderAll); }
 }
 
