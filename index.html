@@ -21,14 +21,14 @@
   .region-upload{display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:var(--card);border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin-bottom:12px;}
   .region-upload label{font-weight:700;font-size:13px;white-space:nowrap;}
   .region-upload input[type=file]{font-size:12.5px;}
-  #region-upload-status, #consol-upload-status, #saved-info{font-size:12px;color:var(--muted);display:block;}
+  #region-upload-status, #consol-upload-status, #prev-upload-status, #saved-info{font-size:12px;color:var(--muted);display:block;}
   #saved-info{color:#5B6478;}
   .upload-lines{display:flex;flex-direction:column;gap:4px;margin:-2px 0 12px;padding:0 4px;}
   .notice-box{background:#FFF8E1;border:1px solid #EAD9A0;border-radius:10px;padding:10px 14px;margin-bottom:10px;font-size:12.5px;color:#4A3F10;}
   .notice-box .notice-title{font-weight:700;margin-bottom:4px;}
   .notice-box ul{margin:0;padding-left:18px;} .notice-box li{margin:2px 0;}
   .goto-upload{margin-top:8px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:#fff;color:var(--navy);font-size:12px;font-weight:600;cursor:pointer;}
-  #region-upload-status.ok, #consol-upload-status.ok{color:#146C2E;font-weight:600;}
+  #region-upload-status.ok, #consol-upload-status.ok, #prev-upload-status.ok{color:#146C2E;font-weight:600;}
   .guide-box{border:1px solid var(--border);border-radius:8px;padding:12px;background:#F7F9FC;margin-bottom:14px;font-size:12.5px;}
   .guide-title{font-weight:700;margin-bottom:6px;}
   .guide-me{padding:8px 10px;border-radius:6px;margin-bottom:6px;line-height:1.6;}
@@ -138,6 +138,7 @@
   <div class="upload-lines">
     <span id="region-upload-status"></span>
     <span id="consol-upload-status"></span>
+    <span id="prev-upload-status"></span>
     <span id="saved-info"></span>
     <button type="button" class="goto-upload" id="clear-saved" style="display:none;align-self:flex-start;margin-top:2px;">🗑 저장된 매출 데이터 삭제</button>
   </div>
@@ -159,7 +160,7 @@
   <section class="card" id="zone-card">
     <h2>🔗 구역별 예상 진도율</h2>
     <div class="sub">구역은 매출 목표·달성률을 묶어서 보고, 진도율에 따른 인센티브를 동일하게 지급합니다. 구역 진도율 = 소속 매장 예상마감 합계 ÷ 목표 합계</div>
-    <div class="table-scroll"><table id="zone-table"><thead><tr><th>구역</th><th>소속 매장</th><th>목표 합계</th><th>예상마감 합계</th><th>예상 진도율</th><th>85% 대비 과부족</th></tr></thead><tbody id="zone-body"></tbody></table></div>
+    <div class="table-scroll"><table id="zone-table"><thead><tr><th>구역</th><th>소속 매장</th><th>목표 합계</th><th>예상마감 합계</th><th>예상 진도율</th><th>85% 대비 과부족</th><th>85%까지 남은 금액</th><th>100%까지 남은 금액</th><th>전년비</th></tr></thead><tbody id="zone-body"></tbody></table></div>
   </section>
 
   <section class="card">
@@ -257,6 +258,9 @@ const state = {
   consolManual: {},  // 매장별 재고통합 매출 직접 입력값 (파일보다 우선)
   uploadedAt: null,  // 마지막 업로드 일시(KST)
   viewMode: 'store', // 개별 매장 확인: 'store'(지점) | 'zone'(구역)
+  prevDaily: {},     // 전년 동기간 일자별 매출현황 {매장: {byDate, sourceLabel}}
+  prevConsol: null,  // 전년 동기간 재고통합 매출 { byStore, periodText, info }
+  prevInfo: '',
 };
 
 function loadOverrides() {
@@ -317,7 +321,7 @@ function computeLive(store) {
   const assignedHours = assignedHoursOf(store);
   const daily = state.daily[store.name];
 
-  let forecastClose, forecastSource;
+  let forecastClose, forecastSource, mtd = null, daysLeft = null;
   if (daily && daily.byDate.length > 0) {
     let year = null, monthIndex0 = null;
     let wSum = 0, hSum = 0, wElapsed = 0, hElapsed = 0;
@@ -349,6 +353,7 @@ function computeLive(store) {
     const projW = wElapsed > 0 ? (wSum / wElapsed) * wRemain : 0;
     const projH = hElapsed > 0 ? (hSum / hElapsed) * hRemain : 0;
     forecastClose = projW + projH + mtdTotal;
+    mtd = mtdTotal; daysLeft = wRemain + hRemain;
     forecastSource = `실시간 반영 (경과 평일 ${wElapsed}일 · 휴일 ${hElapsed}일)${consolNote}`;
   } else if (store.productivity) {
     forecastClose = (store.allowedBySales ?? 0) * store.productivity;
@@ -369,7 +374,64 @@ function computeLive(store) {
     store, assignedHours, forecastClose, forecastSource, forecastRate,
     target85, shortfall85, allowedBySalesLive, remainBySales, remainByAvg,
     hasDaily: !!(daily && daily.byDate.length > 0),
+    mtd, daysLeft,
+    remain85: mtd !== null && target85 !== null ? Math.max(target85 - mtd, 0) : null,   // 85%까지 남은 금액 (현재 누적 기준)
+    remain100: mtd !== null && store.target ? Math.max(store.target - mtd, 0) : null,   // 100%까지 남은 금액
+    yoy: yoyOf(store),
   };
+}
+
+// 전년 동기간 대비: 금년·전년 모두 1일~N일(두 파일 중 짧은 쪽 마지막 날)로 맞춰 비교
+// 몰입점은 금년·전년 재고통합 매출이 모두 있을 때만 합산, 하나라도 없으면 오프라인끼리 비교
+function yoyOf(store) {
+  const n = store.name, cur = state.daily[n], prev = state.prevDaily[n];
+  if (!cur || !prev || !cur.byDate.length || !prev.byDate.length) return null;
+  const maxDay = d => d.byDate.reduce((m, r) => Math.max(m, r.date.getDate()), 0);
+  const N = Math.min(maxDay(cur), maxDay(prev));
+  const sumTo = d => d.byDate.reduce((a, r) => a + (r.date.getDate() <= N ? r.value : 0), 0);
+  let curAmt = sumTo(cur), prevAmt = sumTo(prev), offline = false;
+  if (store.type === '몰입점') {
+    const cA = consolAmountOf(n), pA = state.prevConsol ? state.prevConsol.byStore[n] : undefined;
+    if (cA !== undefined && pA !== undefined) {
+      curAmt += cA / cur.byDate.length * Math.min(N, cur.byDate.length);
+      prevAmt += pA / prev.byDate.length * Math.min(N, prev.byDate.length);
+    } else offline = true;
+  }
+  return { cur: curAmt, prev: prevAmt, rate: prevAmt ? curAmt / prevAmt - 1 : null, N, offline };
+}
+// 여러 매장 합산(구역·지역): 모두 반영돼야 계산
+function aggregate(results) {
+  const ready = results.length > 0 && results.every(r => r.hasDaily);
+  const target = results.reduce((a, r) => a + (r.store.target || 0), 0);
+  const mtd = ready ? results.reduce((a, r) => a + (r.mtd || 0), 0) : null;
+  const daysLeft = ready ? Math.max(...results.map(r => r.daysLeft || 0)) : null;
+  // 전년비: 전년 매출이 있는 매장(기존점)끼리 비교. 전년 파일에 없는 매장(신규점)은 제외하고 이름 표시
+  const withY = results.filter(r => r.yoy);
+  const excluded = Object.keys(state.prevDaily).length ? results.filter(r => r.hasDaily && !r.yoy).map(r => r.store.name) : [];
+  const yoyReady = ready && withY.length > 0;
+  const yCur = yoyReady ? withY.reduce((a, r) => a + r.yoy.cur, 0) : 0;
+  const yPrev = yoyReady ? withY.reduce((a, r) => a + r.yoy.prev, 0) : 0;
+  return {
+    ready, target, mtd, daysLeft,
+    remain85: ready ? Math.max(target * 0.85 - mtd, 0) : null,
+    remain100: ready ? Math.max(target - mtd, 0) : null,
+    yoy: yoyReady ? { cur: yCur, prev: yPrev, rate: yPrev ? yCur / yPrev - 1 : null, N: Math.min(...withY.map(r => r.yoy.N)), offline: withY.some(r => r.yoy.offline), excluded } : null,
+  };
+}
+// 표시용
+function remainHtml(amt, daysLeft) {
+  if (amt === null || amt === undefined) return '<span class="muted-value">업로드 필요</span>';
+  if (amt <= 0) return '<span class="chip pos-chip">✓ 달성</span>';
+  const per = daysLeft ? `<div class="hint" style="margin:2px 0 0;">남은 ${daysLeft}일 · 하루 ${fmt(amt / daysLeft)}원</div>` : '';
+  return `${fmt(amt)}원${per}`;
+}
+function yoyHtml(y, compact) {
+  if (!y) return `<span class="muted-value">${Object.keys(state.prevDaily).length ? (compact ? '신규점' : '전년 매출 없음 (신규점 등)') : '전년 파일 업로드 필요'}</span>`;
+  const cls = y.rate >= 0 ? 'pos-chip' : 'neg-chip';
+  const chip = y.rate === null ? '-' : `<span class="chip ${cls}">${y.rate >= 0 ? '+' : ''}${(y.rate * 100).toFixed(1)}%</span>`;
+  const ex = y.excluded && y.excluded.length ? y.excluded : null;
+  if (compact) return chip + (y.offline ? ' <span class="opt-tag">오프라인</span>' : '') + (ex ? ` <span class="opt-tag" title="${ex.join(', ')}">신규 ${ex.length}점 제외</span>` : '');
+  return `${chip}<div class="hint" style="margin:2px 0 0;">1~${y.N}일 · 금년 ${fmt(y.cur)}원 / 전년 ${fmt(y.prev)}원${y.offline ? ' · 몰입점 오프라인 기준(전년 재고통합 파일 없음)' : ''}${ex ? ` · 기존점 기준(제외: ${ex.join(', ')})` : ''}</div>`;
 }
 
 function consolAmountOf(name) {
@@ -386,7 +448,9 @@ function computeZone(zone) {
   const rate = ready && target ? forecast / target : null;
   const target85 = target * 0.85;
   const shortfall85 = ready ? forecast - target85 : null;
-  return { zone, members, target, forecast, rate, target85, shortfall85, ready, missing, consolMissing };
+  const agg = aggregate(members);
+  return { zone, members, target, forecast, rate, target85, shortfall85, ready, missing, consolMissing,
+    mtd: agg.mtd, daysLeft: agg.daysLeft, remain85: agg.remain85, remain100: agg.remain100, yoy: agg.yoy };
 }
 
 /* ============ 엑셀 파싱 (일자별 매출현황) ============ */
@@ -632,8 +696,16 @@ function classifyRows(rows) {
   if (hr !== -1 && (rows[hr] || []).some(v => String(v ?? '').trim() === '일자')) return 'daily';
   return findConsolAmountCol(rows) ? 'consol' : null;
 }
+const CUR_YEAR = Number(String(DATA.generatedAt).slice(0, 4));
+function isPrevYearDate(d) { return d && d.getFullYear() === CUR_YEAR - 1; }
 function applyDailyRows(file, rows) {
   const { byStore, matchedCount } = parseRegionDailyRows(rows);
+  const first = matchedCount > 0 ? (Object.values(byStore).find(a => a.length) || [])[0] : null;
+  if (first && isPrevYearDate(first.date)) { // 전년 동기간 파일
+    Object.entries(byStore).forEach(([name, byDate]) => { state.prevDaily[name] = { byDate, sourceLabel: file.name }; });
+    state.prevInfo = `${file.name} · 전년(${CUR_YEAR - 1}년) 일자별 매출현황으로 인식 · ${matchedCount}개 매장`;
+    return;
+  }
   if (matchedCount > 0) {
     Object.entries(byStore).forEach(([name, byDate]) => {
       state.daily[name] = { byDate, sourceLabel: `${file.name} (${matchedCount > 1 ? '전체 매장' : '매장'} 파일)` };
@@ -646,6 +718,11 @@ function applyDailyRows(file, rows) {
   const name = state.selectedStore || DATA.stores[0].name;
   const parsed = parseDailyFile(rows, name);
   parsed.sourceLabel = `${file.name} · ${parsed.sourceLabel}`;
+  if (parsed.byDate.length && isPrevYearDate(parsed.byDate[0].date)) {
+    state.prevDaily[name] = parsed;
+    state.prevInfo = `${file.name} · 전년 일자별 매출현황으로 인식 · "${name}"에 적용`;
+    return;
+  }
   state.daily[name] = parsed;
   state.regionUploadInfo = `${file.name} · 일자별 매출현황으로 인식 · "${name}"에 적용 (개별 매장 확인에서 선택된 매장)`;
 }
@@ -653,6 +730,10 @@ function applyConsolRows(file, rows) {
   const { byStore, periodText, detail } = parseConsolRows(rows);
   const n = Object.keys(byStore).length;
   if (n === 0) throw new Error('파일에서 도구에 등록된 매장명과 일치하는 행을 찾지 못했습니다. (예: "FH 대구동성로중앙점")');
+  if (periodText && Number(periodText.slice(0, 4)) === CUR_YEAR - 1) {
+    state.prevConsol = { byStore, periodText, info: `${file.name} · 전년 재고통합 매출로 인식 · ${n}개 매장 · 기간 ${periodText}` };
+    return;
+  }
   state.consol = { byStore, periodText, info: `${file.name} · 재고통합 매출로 인식 · ${detail} · ${n}개 매장${periodText ? ' · 기간 ' + periodText : ''}` };
 }
 // 한 번에 여러 파일을 올려도 종류를 자동으로 구분해서 반영. 실패한 파일은 목록으로 돌려준다.
@@ -697,13 +778,24 @@ function kstNowLabel() {
     return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).format(new Date());
   } catch (e) { return new Date().toISOString().slice(0, 16).replace('T', ' '); }
 }
-function hasSalesData() { return Object.keys(state.daily).length > 0 || !!state.consol || Object.keys(state.consolManual).length > 0; }
-function buildSalesPayload() {
-  const daily = {};
-  Object.entries(state.daily).forEach(([name, d]) => {
-    daily[name] = { sourceLabel: d.sourceLabel, byDate: d.byDate.map(r => [ymdStr(r.date), r.value]) };
+function hasSalesData() { return Object.keys(state.daily).length > 0 || !!state.consol || Object.keys(state.consolManual).length > 0 || Object.keys(state.prevDaily).length > 0 || !!state.prevConsol; }
+function serDaily(obj) {
+  const out = {};
+  Object.entries(obj).forEach(([name, d]) => { out[name] = { sourceLabel: d.sourceLabel, byDate: d.byDate.map(r => [ymdStr(r.date), r.value]) }; });
+  return out;
+}
+function deserDaily(obj) {
+  const out = {};
+  Object.entries(obj || {}).forEach(([name, d]) => {
+    if (!DATA.stores.some(s => s.name === name)) return;
+    out[name] = { sourceLabel: d.sourceLabel, byDate: (d.byDate || []).map(([ymd, v]) => { const [y, m, dd] = ymd.split('-').map(Number); return { date: new Date(y, m - 1, dd), value: v }; }) };
   });
+  return out;
+}
+function buildSalesPayload() {
+  const daily = serDaily(state.daily);
   return {
+    prevDaily: serDaily(state.prevDaily), prevConsol: state.prevConsol, prevInfo: state.prevInfo,
     key: SALES_KEY, savedAt: state.uploadedAt || null, daily,
     regionUploaded: state.regionUploaded, regionUploadInfo: state.regionUploadInfo,
     consol: state.consol, consolManual: state.consolManual, selectedStore: state.selectedStore,
@@ -728,6 +820,9 @@ function applySalesPayload(p, shared) {
   state.regionUploaded = !!p.regionUploaded;
   state.regionUploadInfo = p.regionUploadInfo || '';
   state.consol = p.consol || null;
+  state.prevDaily = deserDaily(p.prevDaily);
+  state.prevConsol = p.prevConsol || null;
+  state.prevInfo = p.prevInfo || '';
   state.uploadedAt = p.savedAt || null;
   if (!shared) {
     state.consolManual = p.consolManual || {};
@@ -816,6 +911,7 @@ function clearSales() {
   try { localStorage.removeItem(SALES_KEY); } catch (e) { /* ignore */ }
   state.daily = {}; state.regionUploaded = false; state.regionUploadInfo = '';
   state.consol = null; state.consolManual = {}; state.uploadedAt = null;
+  state.prevDaily = {}; state.prevConsol = null; state.prevInfo = '';
 }
 </script>
 <script>/* ============ 요약/위험매장 (잔여인시(월) 기준) ============ */
@@ -837,12 +933,16 @@ function renderSummary() {
     shortfallCell = `<div class="value muted-value">업로드 필요</div>`;
   }
 
+  const regionAgg = aggregate(DATA.stores.map(computeLive));
   document.getElementById('summary-grid').innerHTML = `
     <div class="summary-card"><div class="label">지역 목표 합계</div><div class="value">${fmt(totalTarget)}원</div></div>
     <div class="summary-card"><div class="label">지역 예상진도율</div>${rateCell}</div>
     <div class="summary-card"><div class="label">지역 예상마감 합계</div>${forecastCell}</div>
     <div class="summary-card"><div class="label">지역 85% 기준 매출금액</div><div class="value">${fmt(totalTarget85)}원</div></div>
     <div class="summary-card"><div class="label">지역 85% 대비 과부족금액</div>${shortfallCell}</div>
+    <div class="summary-card"><div class="label">지역 85%까지 남은 금액</div><div class="value" style="font-size:17px;">${remainHtml(regionAgg.remain85, regionAgg.daysLeft)}</div></div>
+    <div class="summary-card"><div class="label">지역 100%까지 남은 금액</div><div class="value" style="font-size:17px;">${remainHtml(regionAgg.remain100, regionAgg.daysLeft)}</div></div>
+    <div class="summary-card"><div class="label">지역 전년 동기간 대비</div><div class="value" style="font-size:17px;">${yoyHtml(regionAgg.yoy)}</div></div>
   `;
 }
 
@@ -855,6 +955,7 @@ function renderRegionUpload() {
       <li><b>해당월 1일부터 전일자까지의 매출</b>을 모두 포함해 올려주세요. (${rangeTxt})</li>
       <li>일자별 매출현황과 재고통합 매출(몰입점)은 <b>같은 기간</b>으로 조회해 주세요.</li>
       <li>파일을 <b>여러 개 한꺼번에 선택</b>해도 됩니다. 파일 종류(일자별 매출현황 / 재고통합 매출)는 도구가 자동으로 구분합니다.</li>
+      <li><b>전년대비</b>를 보려면 <b>전년 같은 기간</b>(예: ${CUR_YEAR - 1}-${String(parseInt(DATA.month, 10)).padStart(2, '0')}-01 ~ 전일자와 같은 날)의 일자별 매출현황도 함께 올려주세요. 몰입점은 전년 재고통합 매출 파일까지 올리면 합계 기준, 없으면 오프라인 기준으로 비교합니다.</li>
       <li>전 매장 파일은 ${DATA.stores.length}개 매장이 한 번에 반영되고, 매장 1곳짜리 파일은 아래 '개별 매장 확인'에서 선택된 매장에 반영됩니다.</li>
     </ul>`;
 
@@ -877,6 +978,12 @@ function renderRegionUpload() {
     ? '✓ ' + state.consol.info
     : '재고통합 매출: 아직 올리지 않았습니다 (몰입점 반영용)';
   cs.classList.toggle('ok', !!state.consol);
+  const ps = document.getElementById('prev-upload-status');
+  const prevOn = Object.keys(state.prevDaily).length > 0;
+  ps.textContent = prevOn
+    ? '✓ ' + state.prevInfo + (state.prevConsol ? ' · ' + state.prevConsol.info : ' · 전년 재고통합 없음(몰입점 오프라인 기준 비교)')
+    : '전년 동기간 매출: 아직 올리지 않았습니다 (올리면 전년대비 표시)';
+  ps.classList.toggle('ok', prevOn);
 
   // 안내/경고 문구
   const warns = [];
@@ -885,6 +992,14 @@ function renderRegionUpload() {
     warns.push(`몰입점 ${mallCount}개점은 일자별 매출현황에 재고통합 매출이 빠져 있어 예상마감이 낮게 계산됩니다. 재고통합 매출 파일도 함께 올려주세요.`);
   }
   dailyRangeWarnings(Object.keys(state.daily)).forEach(w => warns.push(w));
+  if (prevOn) {
+    const pm = Object.values(state.prevDaily).find(d => d.byDate.length);
+    const mo = parseInt(DATA.month, 10);
+    if (pm && pm.byDate[0].date.getMonth() + 1 !== mo) warns.push(`전년 파일이 ${pm.byDate[0].date.getMonth() + 1}월 자료입니다. 전년 ${mo}월 같은 기간으로 조회한 파일을 올려주세요.`);
+    const lastCur = lastDailyDateStr();
+    const lastPrev = Object.values(state.prevDaily).reduce((m, d) => d.byDate.reduce((mm, r) => Math.max(mm, r.date.getDate()), m), 0);
+    if (lastCur && lastPrev && lastPrev < Number(lastCur.slice(8))) warns.push(`전년 파일은 ${lastPrev}일까지라 전년대비는 1~${lastPrev}일 기준으로 비교됩니다. 금년과 같은 날(${Number(lastCur.slice(8))}일)까지 조회하면 더 정확합니다.`);
+  }
   if (state.consol && state.consol.periodText) {
     const [s0, e0] = state.consol.periodText.split('~').map(x => x.trim());
     const last = lastDailyDateStr();
@@ -910,6 +1025,9 @@ function renderZoneTable() {
       <td class="num" data-label="예상마감 합계">${z.ready ? fmt(z.forecast) + '원' : '<span class="need-tag">업로드 필요</span>'}</td>
       <td data-label="예상 진도율">${z.ready ? `<b>${(z.rate * 100).toFixed(1)}%</b>` : '-'}${z.consolMissing.length ? ' <span class="chip warn-chip" title="재고통합 미반영">재고통합 누락</span>' : ''}</td>
       <td data-label="85% 대비 과부족">${z.ready ? `<span class="chip ${signClass(z.shortfall85)}">${fmtSigned(z.shortfall85, '원')}</span>` : '-'}</td>
+      <td class="num" data-label="85%까지 남은 금액">${z.ready ? (z.remain85 > 0 ? fmt(z.remain85) + '원' : '<span class="chip pos-chip">✓ 달성</span>') : '-'}</td>
+      <td class="num" data-label="100%까지 남은 금액">${z.ready ? (z.remain100 > 0 ? fmt(z.remain100) + '원' : '<span class="chip pos-chip">✓ 달성</span>') : '-'}</td>
+      <td data-label="전년비">${z.ready ? yoyHtml(z.yoy, true) : '-'}</td>
     </tr>`;
   }).join('');
 }
@@ -1024,7 +1142,8 @@ function renderStorePanel() {
         <td class="num">${fmt(r.store.target)}원</td>
         <td class="num">${r.hasDaily ? fmt(r.forecastClose) + '원' : '<span class="need-tag">미반영</span>'}</td>
         <td>${r.hasDaily ? pct(r.forecastRate) : '-'}</td>
-        <td>${r.hasDaily && z.ready && z.forecast ? ((r.forecastClose / z.forecast) * 100).toFixed(0) + '%' : '-'}</td></tr>`).join('');
+        <td>${r.hasDaily && z.ready && z.forecast ? ((r.forecastClose / z.forecast) * 100).toFixed(0) + '%' : '-'}</td>
+        <td>${r.hasDaily ? yoyHtml(r.yoy, true) : '-'}</td></tr>`).join('');
     kpiHtml = `
     ${zWarns.length ? `<div class="warn-box" style="margin-bottom:14px;">${zWarns.map(w => '⚠ ' + w).join('<br>')}</div>` : ''}
     <div class="kpi-grid">
@@ -1033,8 +1152,11 @@ function renderStorePanel() {
       <div class="kpi-card"><div class="kpi-label">구역 목표 합계</div><div class="kpi-value">${fmt(z.target)}원</div></div>
       <div class="kpi-card"><div class="kpi-label">구역 85% 기준 매출금액</div><div class="kpi-value">${fmt(z.target85)}원</div></div>
       <div class="kpi-card"><div class="kpi-label">구역 85% 대비 과부족</div><div class="kpi-value ${need}">${z.ready ? `<span class="chip ${signClass(z.shortfall85)}">${fmtSigned(z.shortfall85, '원')}</span>` : needTxt}</div></div>
+      <div class="kpi-card"><div class="kpi-label">구역 85%까지 남은 금액</div><div class="kpi-value">${remainHtml(z.remain85, z.daysLeft)}</div></div>
+      <div class="kpi-card"><div class="kpi-label">구역 100%까지 남은 금액</div><div class="kpi-value">${remainHtml(z.remain100, z.daysLeft)}</div></div>
+      <div class="kpi-card"><div class="kpi-label">구역 전년 동기간 대비</div><div class="kpi-value">${yoyHtml(z.yoy)}</div></div>
     </div>
-    <div class="table-scroll member-table"><table><thead><tr><th>소속 매장</th><th>목표</th><th>예상마감</th><th>지점 진도율</th><th>구역 내 비중</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="table-scroll member-table"><table><thead><tr><th>소속 매장</th><th>목표</th><th>예상마감</th><th>지점 진도율</th><th>구역 내 비중</th><th>전년비</th></tr></thead><tbody>${rows}</tbody></table></div>
     <div class="hint">구역 진도율 = 소속 매장 예상마감 합계 ÷ 목표 합계 · 인센티브는 구역 진도율 기준으로 동일 지급</div>`;
   } else {
     kpiHtml = `
@@ -1045,6 +1167,9 @@ function renderStorePanel() {
       <div class="kpi-card"><div class="kpi-label">85% 기준 매출금액</div><div class="kpi-value">${fmt(r.target85)}원</div></div>
       <div class="kpi-card"><div class="kpi-label">재고통합 매출(누계)</div><div class="kpi-value ${consolAmt !== undefined ? '' : 'muted-value'}">${consolAmt !== undefined ? fmt(consolAmt) + '원' : (isMall ? '업로드 필요' : '일자별 매출에 포함')}</div>${consolAmt !== undefined && !isMall ? '<div class="hint">일자별 매출에 이미 포함(참고용)</div>' : ''}</div>
       <div class="kpi-card"><div class="kpi-label">85% 대비 과부족금액</div><div class="kpi-value ${r.hasDaily ? '' : 'muted-value'}">${r.hasDaily ? `<span class="chip ${signClass(r.shortfall85)}">${fmtSigned(r.shortfall85, '원')}</span>` : '업로드 필요'}</div></div>
+      <div class="kpi-card"><div class="kpi-label">85%까지 남은 금액</div><div class="kpi-value">${remainHtml(r.remain85, r.daysLeft)}</div></div>
+      <div class="kpi-card"><div class="kpi-label">100%까지 남은 금액</div><div class="kpi-value">${remainHtml(r.remain100, r.daysLeft)}</div></div>
+      <div class="kpi-card"><div class="kpi-label">전년 동기간 대비</div><div class="kpi-value">${yoyHtml(r.yoy)}</div></div>
     </div>
     <div class="hint" style="margin-top:6px;">${r.hasDaily ? r.forecastSource : '맨 위 [📤 매출 파일 올리기]에 일자별 매출현황(전 매장 또는 이 매장 파일)을 올리면 실시간으로 계산됩니다.'}</div>`;
   }
