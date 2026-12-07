@@ -690,8 +690,9 @@ function dailyRangeWarnings(names) {
   return Object.entries(groups).map(([m, list]) => list.length === total ? m : `${list.length}개 매장: ${m}`);
 }
 
-// 파일 내용을 보고 종류를 구분: 일자별 매출현황('일자' 열 있음) / 재고통합 매출('재고통합매출' 열 있음)
+// 파일 내용을 보고 종류를 구분: 기간별 매출분석 / 일자별 매출현황 / 재고통합 매출
 function classifyRows(rows) {
+  if (rows.length > 0 && String(rows[0] && rows[0][0] || '').includes('기간별 매출분석')) return 'period';
   const hr = findHeaderRow(rows);
   if (hr !== -1 && (rows[hr] || []).some(v => String(v ?? '').trim() === '일자')) return 'daily';
   return findConsolAmountCol(rows) ? 'consol' : null;
@@ -736,6 +737,108 @@ function applyConsolRows(file, rows) {
   }
   state.consol = { byStore, periodText, info: `${file.name} · 재고통합 매출로 인식 · ${detail} · ${n}개 매장${periodText ? ' · 기간 ' + periodText : ''}` };
 }
+// 기간별 매출분석(채널) 파일: 한 파일로 금년·전년 매출(매장/재고통합/합계) 모두 반영
+function applyPeriodRows(file, rows) {
+  // 기간 파싱: R5 "▩ 정상매출기간 : 2026-12-01 ~ 2026-12-06", R6 "▩ 대비기간 : 2025-12-01 ~ 2025-12-06"
+  const dateRe = /(\d{4})-(\d{2})-(\d{2})\s*~\s*(\d{4})-(\d{2})-(\d{2})/;
+  let curPeriod = null, prevPeriod = null;
+  for (let r = 0; r < Math.min(rows.length, 10); r++) {
+    const txt = String((rows[r] || [])[0] ?? '');
+    const m = txt.match(dateRe);
+    if (!m) continue;
+    const s = new Date(+m[1], +m[2] - 1, +m[3]), e = new Date(+m[4], +m[5] - 1, +m[6]);
+    if (txt.includes('정상') || txt.includes('분석')) { if (!curPeriod) curPeriod = { start: s, end: e }; }
+    else if (txt.includes('대비')) { if (!prevPeriod) prevPeriod = { start: s, end: e }; }
+  }
+  if (!curPeriod) throw new Error('기간별 매출분석 파일에서 정상매출기간을 찾지 못했습니다.');
+
+  // 날짜 목록 생성
+  function makeDateList(start, end) {
+    const list = [];
+    const d = new Date(start);
+    while (d <= end) { list.push(new Date(d)); d.setDate(d.getDate() + 1); }
+    return list;
+  }
+  const curDates = makeDateList(curPeriod.start, curPeriod.end);
+  const prevDates = prevPeriod ? makeDateList(prevPeriod.start, prevPeriod.end) : [];
+
+  // 매장명 → DATA.stores 매칭 (DATA.stores에 접두어 포함, 예: "ST 구미원평점")
+  const storeNames = {};
+  DATA.stores.forEach(s => { storeNames[normLabel(s.name)] = s.name; });
+
+  // 고정 열 위치 (0-indexed): 점명=2, 금년매장=5, 금년재고통합=10, 전년매장=16, 전년재고통합=21
+  const COL_NAME = 2, COL_CUR_OFF = 5, COL_CUR_ON = 10, COL_PREV_OFF = 16, COL_PREV_ON = 21;
+
+  // 헤더 행 찾기: "점명" 포함 행 (보통 R11~R13 사이)
+  let headerRow = -1;
+  for (let r = 8; r < Math.min(rows.length, 15); r++) {
+    if ((rows[r] || []).some(v => normLabel(v) === '점명')) { headerRow = r; break; }
+  }
+  if (headerRow === -1) throw new Error('기간별 매출분석 파일에서 헤더(점명) 행을 찾지 못했습니다.');
+
+  const newDaily = {}, newConsol = {}, newPrevDaily = {}, newPrevConsol = {};
+  let matched = 0;
+
+  for (let r = headerRow + 1; r < rows.length; r++) {
+    const row = rows[r] || [];
+    const rawName = String(row[COL_NAME] ?? '').trim();
+    if (!rawName || rawName === '합계' || rawName === '소계') continue;
+    const name = storeNames[normLabel(rawName)];
+    if (!name) continue;
+    matched++;
+
+    const curOff = toNumber(row[COL_CUR_OFF]);
+    const curOn  = toNumber(row[COL_CUR_ON]);
+    const prevOff = toNumber(row[COL_PREV_OFF]);
+    const prevOn  = toNumber(row[COL_PREV_ON]);
+
+    // 금년 매장매출(offline) → 일별 균등 분배하여 daily 엔트리 생성
+    if (curDates.length > 0) {
+      const perDay = curOff / curDates.length;
+      newDaily[name] = { byDate: curDates.map(d => ({ date: new Date(d), value: perDay })), sourceLabel: `${file.name} (기간별 매출분석)` };
+    }
+
+    // 금년 재고통합매출(online) → consol byStore
+    const store = DATA.stores.find(s => s.name === name);
+    if (store && store.type === '몰입점' && curOn > 0) {
+      newConsol[name] = curOn;
+    }
+
+    // 전년 매장매출(offline) → prevDaily 엔트리
+    if (prevDates.length > 0 && (prevOff > 0 || prevOn > 0)) {
+      const perDay = prevOff / prevDates.length;
+      newPrevDaily[name] = { byDate: prevDates.map(d => ({ date: new Date(d), value: perDay })), sourceLabel: `${file.name} (전년)` };
+    }
+
+    // 전년 재고통합매출(online) → prevConsol byStore
+    if (store && store.type === '몰입점' && prevOn > 0) {
+      newPrevConsol[name] = prevOn;
+    }
+  }
+
+  if (matched === 0) throw new Error('기간별 매출분석 파일에서 도구에 등록된 매장과 일치하는 행을 찾지 못했습니다.');
+
+  // state 반영
+  Object.assign(state.daily, newDaily);
+  if (matched > 1) state.regionUploaded = true;
+  const curPeriodStr = `${ymdStr(curPeriod.start)} ~ ${ymdStr(curPeriod.end)}`;
+  const consolCount = Object.keys(newConsol).length;
+  state.consol = { byStore: newConsol, periodText: curPeriodStr,
+    info: `${file.name} · 기간별 매출분석에서 재고통합 매출 자동 인식 · ${consolCount}개 몰입점 · 기간 ${curPeriodStr}` };
+  state.regionUploadInfo = `${file.name} · 기간별 매출분석으로 인식 · ${matched}개 매장 · 기간 ${curPeriodStr}`;
+
+  // 전년
+  if (Object.keys(newPrevDaily).length > 0) {
+    Object.assign(state.prevDaily, newPrevDaily);
+    const prevPeriodStr = prevPeriod ? `${ymdStr(prevPeriod.start)} ~ ${ymdStr(prevPeriod.end)}` : '';
+    const prevConsolCount = Object.keys(newPrevConsol).length;
+    state.prevConsol = prevConsolCount > 0
+      ? { byStore: newPrevConsol, periodText: prevPeriodStr, info: `${file.name} · 전년 재고통합 매출 · ${prevConsolCount}개 몰입점 · 기간 ${prevPeriodStr}` }
+      : null;
+    state.prevInfo = `${file.name} · 기간별 매출분석에서 전년 매출 자동 인식 · ${Object.keys(newPrevDaily).length}개 매장 · 기간 ${prevPeriodStr}`;
+  }
+}
+
 // 한 번에 여러 파일을 올려도 종류를 자동으로 구분해서 반영. 실패한 파일은 목록으로 돌려준다.
 async function handleSalesFiles(fileList) {
   const errors = [];
@@ -745,9 +848,10 @@ async function handleSalesFiles(fileList) {
       const wb = XLSX.read(buf, { type: 'array' });
       const rows = sheetToRows(wb.Sheets[wb.SheetNames[0]]);
       const kind = classifyRows(rows);
-      if (kind === 'daily') applyDailyRows(file, rows);
+      if (kind === 'period') applyPeriodRows(file, rows);
+      else if (kind === 'daily') applyDailyRows(file, rows);
       else if (kind === 'consol') applyConsolRows(file, rows);
-      else throw new Error('일자별 매출현황인지 재고통합 매출인지 구분하지 못했습니다. (일자별 매출현황은 "NO·일자" 머리글, 재고통합 매출은 "재고통합매출" 또는 "재고통합 › 매출" 열이 필요합니다)');
+      else throw new Error('파일 종류를 구분하지 못했습니다. (일자별 매출현황은 "NO·일자" 머리글, 재고통합 매출은 "재고통합매출" 열, 기간별 매출분석은 "기간별 매출분석" 타이틀이 필요합니다)');
     } catch (err) {
       errors.push(`${file.name}: ${err.message}`);
     }
@@ -954,8 +1058,9 @@ function renderRegionUpload() {
     <ul>
       <li><b>해당월 1일부터 전일자까지의 매출</b>을 모두 포함해 올려주세요. (${rangeTxt})</li>
       <li>일자별 매출현황과 재고통합 매출(몰입점)은 <b>같은 기간</b>으로 조회해 주세요.</li>
-      <li>파일을 <b>여러 개 한꺼번에 선택</b>해도 됩니다. 파일 종류(일자별 매출현황 / 재고통합 매출)는 도구가 자동으로 구분합니다.</li>
-      <li><b>전년대비</b>를 보려면 <b>전년 같은 기간</b>(예: ${CUR_YEAR - 1}-${String(parseInt(DATA.month, 10)).padStart(2, '0')}-01 ~ 전일자와 같은 날)의 일자별 매출현황도 함께 올려주세요. 몰입점은 전년 재고통합 매출 파일까지 올리면 합계 기준, 없으면 오프라인 기준으로 비교합니다.</li>
+      <li>파일을 <b>여러 개 한꺼번에 선택</b>해도 됩니다. 파일 종류(일자별 매출현황 / 재고통합 매출 / 기간별 매출분석)는 도구가 자동으로 구분합니다.</li>
+      <li>💡 <b>기간별 매출분석(채널)</b> 파일 1개만 올리면 금년·전년 매출(매장/재고통합)이 <b>한 번에 반영</b>됩니다. 별도로 일자별·재고통합·전년 파일을 올리지 않아도 됩니다.</li>
+      <li><b>전년대비</b>를 보려면 <b>전년 같은 기간</b>(예: ${CUR_YEAR - 1}-${String(parseInt(DATA.month, 10)).padStart(2, '0')}-01 ~ 전일자와 같은 날)의 일자별 매출현황도 함께 올려주세요. 몰입점은 전년 재고통합 매출 파일까지 올리면 합계 기준, 없으면 오프라인 기준으로 비교합니다. (기간별 매출분석 파일을 올렸다면 불필요)</li>
       <li>전 매장 파일은 ${DATA.stores.length}개 매장이 한 번에 반영되고, 매장 1곳짜리 파일은 아래 '내 매장 확인'에서 선택된 매장에 반영됩니다.</li>
     </ul>`;
 
