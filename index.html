@@ -51,6 +51,7 @@
   .share-box input{padding:6px 8px;border:1px solid var(--border);border-radius:5px;font-size:12.5px;width:140px;}
   .share-box button{padding:6px 10px;border:1px solid #8CBF99;border-radius:6px;background:#fff;color:#1E4D2B;font-size:12px;font-weight:700;cursor:pointer;}
   .share-box .err{color:var(--neg);font-weight:600;}
+  .sub.err{color:var(--neg);font-weight:600;}
   .warn-box{background:#FFF3E0;border:1px solid #F2D2A8;color:var(--warn);border-radius:10px;padding:10px 14px;margin-bottom:12px;font-size:12.5px;font-weight:600;}
 
   .summary-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:16px;}
@@ -165,7 +166,8 @@
 
   <section class="card">
     <h2>전체 매장 현황</h2>
-    <div class="sub">근로형태별 인원수를 입력하면 잔여인시(월)·잔여인시(월평균)이 즉시 반영됩니다. 열 제목을 클릭하면 정렬됩니다.</div>
+    <div class="sub">근로형태별 인원수를 입력하면 잔여인시(월)·잔여인시(월평균)이 즉시 반영됩니다. 고친 인원은 저장되어 다음에 열어도(다른 기기·다음 달 포함) 그대로 보입니다. 열 제목을 클릭하면 정렬됩니다.</div>
+    <div id="hc-save-msg" class="sub"></div>
     <div class="toolbar">
       <input type="search" id="search-input" placeholder="매장명 검색..." />
     </div>
@@ -263,19 +265,37 @@ const state = {
   prevInfo: '',
 };
 
+// 인원수: 점장이 고친 값은 달이 바뀌어도 유지(2026-12-21 결정). 고친 적 없는 매장만 본사 파일(DATA) 인원 사용.
+// 공용 보관함(구글 시트)에도 매장별로 저장 → 다른 기기에서 열어도 마지막으로 고친 값이 보임.
+const HC_KEY = 'abcmart_headcount_v4';
 function loadOverrides() {
   try {
-    const raw = localStorage.getItem(LS_KEY);
+    let raw = localStorage.getItem(HC_KEY);
+    if (!raw) raw = localStorage.getItem(LS_KEY); // 예전(월별) 저장분 이어받기
     if (raw) state.overrides = JSON.parse(raw).overrides || {};
   } catch (e) { /* ignore */ }
   DATA.stores.forEach(s => {
-    if (!state.overrides[s.name]) {
+    if (!state.overrides[s.name] || !state.overrides[s.name].headcount) {
       state.overrides[s.name] = { headcount: { ...s.headcount } };
     }
   });
 }
 function persistOverrides() {
-  localStorage.setItem(LS_KEY, JSON.stringify({ overrides: state.overrides }));
+  try { localStorage.setItem(HC_KEY, JSON.stringify({ overrides: state.overrides })); } catch (e) { /* ignore */ }
+}
+// 공용 보관함에서 받은 매장별 인원(더 나중에 고친 쪽을 사용)
+function applySharedHeadcounts(hcs) {
+  if (!hcs) return;
+  DATA.stores.forEach(s => {
+    const r = hcs[s.name];
+    if (!r || !r.headcount) return;
+    const cur = state.overrides[s.name];
+    if (cur && cur.at && r.at && cur.at > r.at) return; // 이 기기 값이 더 최신
+    const hc = {};
+    EMP_TYPES.forEach(t => { hc[t] = Number(r.headcount[t]) || 0; });
+    state.overrides[s.name] = { headcount: hc, at: r.at || '' };
+  });
+  persistOverrides();
 }
 
 /* ============ 유틸 ============ */
@@ -966,6 +986,7 @@ async function pullShared() {
     const j = await res.json();
     if (!j.ok) { share.status = 'need-code'; share.msg = '링크가 올바르지 않습니다. 지역장에게 점장 전용 링크를 다시 받아주세요.'; lsSet(VIEW_CODE_KEY, ''); return; }
     share.status = 'ok'; share.msg = '';
+    applySharedHeadcounts(j.headcounts);
     const p = j.data;
     if (!p || p.key !== SALES_KEY) { share.remoteAt = null; return; } // 아직 이번 달 공유 자료 없음
     share.remoteAt = p.savedAt || null;
@@ -982,6 +1003,25 @@ async function pushShared(adminCode) {
     else { lsSet(ADMIN_CODE_KEY, adminCode); share.remoteAt = state.uploadedAt; share.status = 'ok'; share.msg = '✓ 전 매장에 공유했습니다. 다른 기기에서 새로고침하면 같은 자료가 보입니다.'; }
   } catch (e) { share.msg = '저장하지 못했습니다. 잠시 후 다시 시도해 주세요.'; }
   share.busy = false; renderShareBox();
+}
+// 인원수 한 매장 저장 → 공용 보관함
+const hcSave = { msg: '' };
+async function pushHeadcount(storeName) {
+  const code = lsGet(VIEW_CODE_KEY) || lsGet(ADMIN_CODE_KEY);
+  const o = state.overrides[storeName];
+  if (!SHARED_URL || !code) { hcSave.msg = `${storeName} 인원 저장됨 (이 기기에만 — 점장 전용 링크로 열면 다른 기기에도 반영됩니다)`; renderHcSave(); return; }
+  hcSave.msg = `${storeName} 인원 저장 중…`; renderHcSave();
+  try {
+    const res = await fetch(SHARED_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ type: 'headcount', code, store: storeName, headcount: o.headcount, at: o.at }) });
+    const j = await res.json();
+    hcSave.msg = j.ok ? `✓ ${storeName} 인원 저장됨 (다른 기기에서도 이 값이 보입니다)` : `${storeName} 인원은 이 기기에만 저장됨 (공용 보관함 저장 실패)`;
+  } catch (e) { hcSave.msg = `${storeName} 인원은 이 기기에만 저장됨 (인터넷 연결 확인)`; }
+  renderHcSave();
+}
+function renderHcSave() {
+  const el = document.getElementById('hc-save-msg');
+  if (el) { el.textContent = hcSave.msg; el.className = 'sub' + (hcSave.msg && !hcSave.msg.startsWith('✓') && !hcSave.msg.endsWith('…') ? ' err' : ''); }
 }
 function renderShareBox() {
   const box = document.getElementById('share-box');
@@ -1167,8 +1207,10 @@ function renderTable() {
   document.querySelectorAll('.hc-input').forEach(inp => {
     inp.addEventListener('change', (e) => {
       const storeName = e.target.closest('tr').dataset.store;
-      state.overrides[storeName].headcount[e.target.dataset.emp] = Number(e.target.value) || 0;
+      state.overrides[storeName].headcount[e.target.dataset.emp] = Math.max(0, Math.round(Number(e.target.value) || 0));
+      state.overrides[storeName].at = new Date().toISOString();
       persistOverrides();
+      pushHeadcount(storeName);
       renderSummary(); renderTable(); renderStorePanel();
     });
   });
