@@ -889,7 +889,7 @@ function applySummaryRows(file, rows) {
     Object.entries(state.sumCur.byStore).forEach(([n, v]) => { if (v.on !== undefined) consol[n] = v.on; });
     const n = Object.keys(res.cur.byStore).length;
     state.consol = { byStore: consol, periodText: periodText(p), info: `${file.name} · ${kind} · ${n}개 매장 · 기간 ${periodText(p)}` };
-    if (n > 1) state.regionUploaded = true;
+    if (n > 1 && res.prev) state.regionUploaded = true; // 금년·전년이 함께 든 전 매장 파일(기간별 매출분석)만 지역 자료로 봄 — 매장이 올린 판매속보로는 공유 칸이 뜨지 않게
     if (!Object.values(state.daily).some(d => !d.flat)) state.regionUploadInfo = `${file.name} · ${kind} · ${n}개 매장 · 기간 ${periodText(p)}`;
   }
   if (res.prev) {
@@ -1043,13 +1043,13 @@ async function pullShared() {
   } catch (e) { share.status = 'error'; share.msg = '공용 보관함에 연결하지 못했습니다. 인터넷 연결을 확인해 주세요.'; }
 }
 async function pushShared(adminCode) {
-  share.busy = true; renderShareBox();
+  share.busy = true; share.msg = '전 매장에 공유하는 중…'; renderShareBox();
   try {
     const res = await fetch(SHARED_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ code: adminCode, data: buildSalesPayload() }) });
     const j = await res.json();
-    if (!j.ok) { share.msg = '관리자 암호가 맞지 않습니다.'; lsSet(ADMIN_CODE_KEY, ''); }
-    else { lsSet(ADMIN_CODE_KEY, adminCode); share.remoteAt = state.uploadedAt; share.status = 'ok'; share.msg = '✓ 전 매장에 공유했습니다. 다른 기기에서 새로고침하면 같은 자료가 보입니다.'; }
-  } catch (e) { share.msg = '저장하지 못했습니다. 잠시 후 다시 시도해 주세요.'; }
+    if (!j.ok) { share.msg = '공유 안 됨: 관리자 암호가 맞지 않아요. 암호를 넣고 다시 눌러 주세요.'; lsSet(ADMIN_CODE_KEY, ''); }
+    else { lsSet(ADMIN_CODE_KEY, adminCode); share.remoteAt = state.uploadedAt; share.status = 'ok'; share.msg = `✓ 전 매장에 공유했어요 (${state.uploadedAt} 올린 자료 · 다른 기기는 새로고침하면 보여요)`; }
+  } catch (e) { share.msg = '공유 안 됨: 인터넷 연결을 확인하고 아래 [📤 전 매장에 공유]를 다시 눌러 주세요.'; }
   share.busy = false; renderShareBox();
 }
 // 인원수 한 매장 저장 → 공용 보관함
@@ -1075,10 +1075,10 @@ function renderShareBox() {
   const box = document.getElementById('share-box');
   if (!SHARED_URL) { box.style.display = 'none'; return; }
   box.style.display = '';
-  const errHtml = share.msg ? `<div class="${share.msg.startsWith('✓') ? '' : 'err'}" style="margin-top:4px;">${share.msg}</div>` : '';
+  const errHtml = share.msg ? `<div class="${share.msg.startsWith('✓') || share.msg.endsWith('…') ? '' : 'err'}" style="margin-top:4px;font-weight:700;">${share.msg}</div>` : '';
   // 이 기기에서 전 매장 파일을 올렸고 공유본보다 새로우면 → 지역장용 공유 버튼 표시
   const localNewer = state.regionUploaded && state.uploadedAt && (!share.remoteAt || state.uploadedAt > share.remoteAt);
-  const pushHtml = localNewer ? `<div class="row">이 기기에서 올린 전 매장 자료(${state.uploadedAt})를 모든 매장에 공유할까요? (지역장 전용)
+  const pushHtml = localNewer && !share.busy ? `<div class="row">이 기기에서 올린 전 매장 자료(${state.uploadedAt})가 아직 공유되지 않았어요. (지역장 전용 · 한 번 공유하면 다음부터는 올릴 때 바로 공유돼요)
       <input type="password" id="admin-code" placeholder="관리자 암호" value="${lsGet(ADMIN_CODE_KEY)}" />
       <button type="button" id="share-push" ${share.busy ? 'disabled' : ''}>${share.busy ? '저장 중…' : '📤 전 매장에 공유'}</button></div>` : '';
   if (share.status === 'need-code') {
@@ -1522,6 +1522,13 @@ function init() {
     renderAll();
     e.target.value = '';
     if (errors.length) alert('일부 파일을 읽지 못했습니다.\n' + errors.join('\n'));
+    // 지역장 기기(관리자 암호가 저장된 기기)에서 전 매장 자료를 올리면 바로 공용 보관함에 공유 (2027-01-01 결정)
+    // 매장 기기는 관리자 암호가 없어 공유되지 않고, 그 기기에만 저장됨
+    const adminCode = lsGet(ADMIN_CODE_KEY);
+    if (SHARED_URL && adminCode && state.regionUploaded && state.uploadedAt && (!share.remoteAt || state.uploadedAt > share.remoteAt)) {
+      share.msg = '전 매장에 공유하는 중…';
+      pushShared(adminCode);
+    }
   });
 
   renderAll();
