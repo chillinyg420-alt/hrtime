@@ -1500,6 +1500,15 @@ function init() {
   loadSales();
   try { state.viewMode = localStorage.getItem('abcmart_view_mode') || 'store'; } catch (e) { /* ignore */ }
   { const sel = lsGet('abcmart_selected_store'); if (sel && DATA.stores.some(s => s.name === sel)) state.selectedStore = sel; }
+  // 허브에서 열면 주소에 우리 매장(store=)이 붙어 옴 → 매장 고르기를 건너뛰고 이 기기에도 기억. 읽은 뒤 주소에서는 지움 (k= 는 그대로)
+  try {
+    const q = new URLSearchParams(location.search), want = String(q.get('store') || '').replace(/\s/g, '');
+    if (want) {
+      const hit = DATA.stores.find(s => String(s.name).replace(/\s/g, '') === want);
+      if (hit) { state.selectedStore = hit.name; lsSet('abcmart_selected_store', hit.name); }
+      q.delete('store'); history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q : '') + location.hash);
+    }
+  } catch (e) { /* 주소를 못 읽으면 예전처럼 직접 고름 */ }
 
   document.querySelectorAll('#main-table thead th[data-key]').forEach(th => {
     th.addEventListener('click', () => {
